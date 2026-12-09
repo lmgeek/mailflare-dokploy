@@ -1,5 +1,10 @@
 # Dokploy: choose "Docker Compose" (not "Stack") and select this file.
-# Keep repository root as build context. Set variables in Dokploy; no .env.docker is required.
+# Keep the repository root as build context. Set the variables in Dokploy's
+# Environment tab; no .env.docker is required. Add the domain in Dokploy's
+# Domains tab (service "mailflare", container port 3000, HTTPS + Let's
+# Encrypt): Dokploy injects the Traefik labels and the dokploy-network
+# connection at deploy time, so this file publishes no host ports and never
+# defines routers of its own.
 services:
   mailflare:
     build:
@@ -17,7 +22,7 @@ services:
       HOST: ${HOST:-0.0.0.0}
       PORT: ${PORT:-3000}
       DATA_DIR: /data
-      APP_URL: ${APP_URL:?Set APP_URL to the public HTTPS origin, for example https://mail.example.com}
+      APP_URL: ${APP_URL:?Set APP_URL to the public HTTPS origin, for example https://nullhorizon.site}
       TRUST_PROXY: ${TRUST_PROXY:-1}
       SMTP_INBOUND_PORT: ${SMTP_INBOUND_PORT:-0}
       MAIL_HOSTNAME: ${MAIL_HOSTNAME:-}

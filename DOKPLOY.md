@@ -1,114 +1,181 @@
-# Desplegar Mailflare en Dokploy
+# Desplegar Mailflare en Dokploy (nullhorizon.site)
 
-Proyecto clonado para este despliegue en:
+Configuración preparada para este despliegue:
 
-```text
-C:/Users/Mando/Documents/Dev/webtool/mailflare
+- **Dominio web:** `https://nullhorizon.site` (solo el apex, sin `www`).
+- **Correo entrante:** desactivado en el contenedor (`SMTP_INBOUND_PORT=0`). Se puede activar después.
+- **Datos:** SQLite y archivos en el volumen Docker `mailflare-data` montado en `/data`.
+- **Imagen:** se construye en el servidor desde el `Dockerfile` del repositorio.
+
+Archivos implicados:
+
+| Archivo | Para qué |
+| --- | --- |
+| `docker-compose.dokploy.yml` | Servicio Compose que Dokploy construye y ejecuta. |
+| `.env.dokploy` | Valores listos para pegar en Dokploy. **No se versiona** (contiene secretos). |
+| `.env.dokploy.example` | Plantilla versionada, con secretos como marcadores. |
+| `Dockerfile` | Build multi-stage (Node 22, Next.js standalone + SMTP + jobs). |
+| `DOKPLOY.md` | Este documento. |
+
+> No uses `docker-compose.yml` en Dokploy: publica los puertos `3000` y `25` en el host y exige `.env.docker`. La variante `.dokploy` no publica puertos; Dokploy/Traefik enruta a `mailflare:3000`.
+
+## 1. Requisitos del servidor
+
+- Dokploy instalado y accesible por HTTPS (panel).
+- Puertos **80** y **443** abiertos en el firewall del proveedor y del sistema.
+- **2 vCPU y 2 GB de RAM mínimo** para el build de Next.js; con 2 GB añade 2 GB de swap. 20 GB de disco.
+- El puerto **25 no hace falta** con esta configuración.
+- El repositorio `https://github.com/lmgeek/mailflare-dokploy`, rama `main`, accesible desde Dokploy (si es privado, conecta la GitHub App en Dokploy).
+
+## 2. DNS: antes de crear el dominio en Dokploy
+
+Crea estos registros en el proveedor DNS de `nullhorizon.site`. Sustituye `TU_IP` por la IPv4 pública del servidor:
+
+| Tipo | Nombre | Valor | TTL | Obligatorio |
+| --- | --- | --- | --- | --- |
+| `A` | `@` (`nullhorizon.site`) | `TU_IP` | 300 | Sí |
+| `AAAA` | `@` | IPv6 del servidor | 300 | Solo si el servidor tiene IPv6 pública |
+| `CAA` | `@` | `0 issue "letsencrypt.org"` | 3600 | Recomendado (permite emitir a Let's Encrypt) |
+
+Comprueba la propagación **antes** de añadir el dominio en Dokploy; si Let's Encrypt no puede resolver el dominio, la emisión del certificado falla:
+
+```bash
+nslookup nullhorizon.site 1.1.1.1
+dig +short nullhorizon.site A
 ```
 
-No hay una plantilla oficial de Dokploy. Usa la configuración incluida aquí o el `docker-compose.yml` original.
+No crees `www.nullhorizon.site`: la app compara el origen con `APP_URL`, así que los formularios y passkeys desde `www` fallarían. Si más adelante lo quieres, añade otro dominio en Dokploy y redirige desde el proxy, o cambia `APP_URL` al host canónico.
 
-## 1. Crear el servicio
+Los registros de correo (MX, SPF, DKIM, DMARC) **no van aquí todavía**: se crean al añadir el dominio dentro de Mailflare (paso 7) o al activar el correo entrante (paso 9).
 
-En Dokploy:
+## 3. Crear el servicio en Dokploy
 
-1. Crea un **Compose** service, no un **Stack**.
-   - **Stack** no soporta `build`; esta configuración construye la imagen desde el repositorio.
-   - Si usas **Stack**, elige en su lugar `docker-compose.image.yml`, que usa la imagen publicada en GHCR.
-2. Apunta al repositorio/directorio local de este proyecto.
-3. Deja la raíz del repositorio como contexto de build.
-4. Usa como archivo Compose:
+1. **Create Project** → nombre, por ejemplo `mailflare`.
+2. **Create Service** → **Docker Compose** (no uses *Stack*: no soporta `build`).
+3. Pestaña **General**:
+   - **Provider:** GitHub → repositorio `lmgeek/mailflare-dokploy`, rama `main`.
+   - **Compose Path:** `./docker-compose.dokploy.yml`.
+   - Deja la raíz del repositorio como contexto de build.
+4. No definas `container_name` ni puertos de host: Dokploy añade el servicio a `dokploy-network` y enruta por etiquetas.
 
-   ```text
-   docker-compose.dokploy.yml
-   ```
+## 4. Variables de entorno
 
-   El archivo original `docker-compose.yml` también sirve, pero requiere que `.env.docker` exista y publica el puerto 25. La variante `docker-compose.dokploy.yml` no requiere `.env.docker` y usa el dominio/red de Dokploy para el tráfico web.
-5. No pegues secretos en el archivo Compose. Guárdalos en el entorno de Dokploy. Las variables de `.env` de Dokploy **no se inyectan automáticamente** en el contenedor salvo que Compose las pase con `${VAR}`; esta variante sí hace eso para las variables soportadas. Consulta `.env.dokploy.example`.
+En la pestaña **Environment** del servicio, pega el contenido de `.env.dokploy` (está en la raíz del proyecto en tu equipo, fuera de Git). Si prefieres hacerlo a mano, parte de `.env.dokploy.example` y rellena los marcadores.
 
-## 2. Variables mínimas
-
-Configura:
+Mínimo imprescindible:
 
 ```dotenv
-APP_URL=https://mailflare.tu-dominio.com
+APP_URL=https://nullhorizon.site
 TRUST_PROXY=1
-PORT=3000
-HOST=0.0.0.0
 ```
 
-`APP_URL` debe ser el origen público exacto, sin ruta final, y normalmente `https://...`. Es necesario para restablecimiento de contraseña, JMAP, passkeys, comprobaciones de mismo origen, read receipts y webhooks. Cambia `APP_URL` si cambia el dominio.
+Notas:
 
-`TRUST_PROXY=1` es correcto porque Dokploy/Traefik actúa como reverse proxy. Solo mantén esta opción si el contenedor no se expone directamente sin un proxy confiable.
+- `APP_URL` debe ser **exactamente** el origen público, sin barra final. Se usa en enlaces de restablecimiento, JMAP, passkeys, webhooks y comprobaciones de mismo origen. Si cambia el dominio, cámbialo aquí y redespliega.
+- `TRUST_PROXY=1` es correcto porque Dokploy/Traefik termina TLS delante del contenedor (IP real para los límites de login).
+- `SMTP_INBOUND_PORT=0` mantiene apagado el listener SMTP.
+- `MCP_ENCRYPTION_KEY`, `INBOUND_WEBHOOK_SECRET` y `BACKUP_RECOVERY_SECRET` ya vienen generados en `.env.dokploy`. No cambies `MCP_ENCRYPTION_KEY` después de guardar tokens MCP: dejarían de descifrarse.
+- Las claves VAPID ya están generadas para push. Conserva `VAPID_PRIVATE_KEY`.
+- No pegues secretos en `docker-compose.dokploy.yml` ni los subas al repositorio.
 
-## 3. Dominio y WebSocket
+Dokploy escribe esa pestaña en un `.env` junto al Compose, y el archivo interpola `${VARIABLE}`. Si falta `APP_URL`, el despliegue falla a propósito con un mensaje claro.
 
-En la configuración de dominio de Dokploy:
+## 5. Dominio en Dokploy
 
-- servicio: `mailflare`;
-- puerto del contenedor: `3000`;
-- usa HTTPS;
-- permite upgrades de WebSocket, especialmente para `/api/realtime`.
+Pestaña **Domains** → **Add Domain**:
 
-Abrir/publicar el puerto web no es necesario manualmente para el dominio gestionado por Dokploy. No reutilices el puerto web de otro servicio. La variante expone `3000` dentro de la red; no publica `3000` en el host.
+| Campo | Valor |
+| --- | --- |
+| Host | `nullhorizon.site` |
+| Service Name | `mailflare` |
+| Container Port | `3000` |
+| Path | `/` |
+| HTTPS | Activado |
+| Certificate Provider | **Let's Encrypt** |
 
-La ruta inicial es `https://mailflare.tu-dominio.com/setup`. Crea la cuenta administradora y añade el dominio de correo.
+- No publiques el puerto `3000` en el host: el Compose ya lo expone solo dentro de la red y Traefik lo alcanza por `dokploy-network`.
+- Tras **cualquier** cambio de dominio hay que **redesplegar** (Dokploy inyecta las etiquetas de Traefik al desplegar).
+- Puedes usar **Preview Compose** para confirmar que aparecen las etiquetas `traefik.http.routers...` y la red `dokploy-network`.
 
-## 4. Persistencia
+## 6. Desplegar y verificar
 
-`/data` contiene la base SQLite, archivos, backups y estado. La configuración incluida crea y monta:
+1. Pulsa **Deploy** y espera a que termine el build (la primera vez tarda varios minutos).
+2. Revisa los logs: las migraciones se ejecutan al arrancar; si una falla, el contenedor termina y hay que restaurar una copia.
+3. Da a Traefik unos segundos para emitir el certificado y comprueba:
 
-```yaml
-volumes:
-  mailflare-data:/data
+```bash
+curl -I https://nullhorizon.site
+curl -s https://nullhorizon.site/api/setup/status
 ```
 
-No elimines ni recrees `mailflare-data` al redesplegar. Conserva el mismo volumen entre actualizaciones. Si usas una base externa, `DATABASE_URL` no sustituye la persistencia de archivos; sigue montando `/data`.
+- La primera petición debe devolver una redirección a `/setup` o `200`.
+- `api/setup/status` es el mismo endpoint del healthcheck del contenedor.
+- El certificado debe ser válido en el navegador (candado).
+- Las actualizaciones en tiempo real usan `/api/realtime` por WebSocket; Traefik las reenvía sin configuración extra. Si ves el aviso de reconexión, revisa que el dominio sea el correcto en `APP_URL`.
 
-Haz una copia completa de `/data`, o usa la página Backups, antes de actualizar. Las migraciones se ejecutan al iniciar y solo avanzan; si fallan, el contenedor termina. Para rollback, restaura la copia y vuelve a la versión anterior. Revisa los logs de Dokploy.
+Si el contenedor está sano pero el dominio da **502**, casi siempre es el puerto del dominio (debe ser `3000`) o que el despliegue no se relanzó después de añadir el dominio.
 
-## 5. Correo saliente
+## 7. Primer arranque
 
-La app puede arrancar sin proveedor, pero **no enviará correo real**. Configura al menos uno:
+1. Abre `https://nullhorizon.site/setup` y crea la cuenta administradora.
+2. Dentro de la app, añade tu dominio de correo y sigue los registros DNS que muestra (MX, SPF, DKIM, DMARC).
+3. Para **enviar** correo real configura al menos un proveedor de salida (paso 9). Sin él la app arranca y funciona, pero no envía.
 
-- `SMTP_URL`, por ejemplo `smtps://usuario:clave@smtp.example.com:465`;
-- Cloudflare Email Sending: `CF_ACCOUNT_ID` y `CF_TOKEN` con permiso Email Sending, con Email Sending activado en la zona;
-- `RESEND_API_KEY`;
-- `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION` para Amazon SES.
+## 8. Persistencia, actualizaciones y backups
 
-Configura también SPF, DKIM y DMARC para el dominio de envío. No confundas un token de build de Dokploy con un `CF_TOKEN` de runtime para Cloudflare Mailflare.
+- El volumen `mailflare-data` (en `/data`) contiene SQLite, archivos, backups y estado. **No lo borres ni lo recrees** al redesplegar.
+- Migraciones al iniciar: solo avanzan. Haz una copia del volumen o descarga un backup desde la página **Backups** antes de cada actualización.
+- Para actualizar: haz push a `main` y pulsa **Redeploy** (o vuelve a desplegar el mismo commit).
+- Para revertir: despliega el commit anterior **y** restaura la copia del volumen.
+- Los jobs viven en memoria: un reinicio pierde envíos programados y trabajos en curso. No redespliegues durante envíos críticos.
+- Backups internos diarios a las 02:00 UTC en `/data/blobs/backups`; aun así, guarda una copia externa del volumen.
 
-## 6. Correo entrante
+## 9. Correo (opcional, después)
 
-La variante incluida usa `SMTP_INBOUND_PORT=0`, por lo que no abre SMTP inbound. Para recibir correo elige una opción:
+### Saliente
 
-### SMTP integrado
+Configura **uno** en la pestaña Environment y redespliega:
 
-1. Publica el puerto `25:25` (la línea está comentada en el Compose).
-2. Define `SMTP_INBOUND_PORT=25`.
-3. Define `MAIL_HOSTNAME`, por ejemplo `mail.tu-dominio.com`.
-4. Abre/publica el puerto 25 TCP en el servidor y en el firewall/seguridad del proveedor cloud. Muchos proveedores bloquean el 25 saliente/entrante.
-5. Apunta el MX del dominio a ese host y crea MX, SPF y DMARC; Mailflare muestra los registros concretos al añadir el dominio.
-6. Un dominio web gestionado por Dokploy **no sustituye** la configuración SMTP ni abre el puerto 25.
+- `SMTP_URL=smtps://usuario:clave@smtp.example.com:465` (cualquier relay SMTP), o
+- `CF_ACCOUNT_ID` + `CF_TOKEN` (Cloudflare Email Sending), o
+- `RESEND_API_KEY`, o
+- `AWS_ACCESS_KEY_ID` + `AWS_SECRET_ACCESS_KEY` + `AWS_REGION` (Amazon SES).
 
-El usuario `node` no puede abrir el puerto 25 directamente dentro del contenedor; el mapeo `25:25` publica `25` en el host y reenvía internamente al contenedor. El original usa esta forma. Si no quieres inbound, mantén `SMTP_INBOUND_PORT=0`.
+Completa SPF, DKIM y DMARC del dominio de envío; la app muestra los valores al añadir el dominio.
 
-### Relay de Cloudflare Email Routing
+### Entrante en este servidor (SMTP integrado)
 
-Mantén MX en Cloudflare, despliega `deploy/cloudflare-email-relay`, comparte `INBOUND_WEBHOOK_SECRET` con el Worker, apunta el Worker a `APP_URL/api/inbound`, y mantén `SMTP_INBOUND_PORT=0`. No expongas el puerto 25 en ese caso.
+Solo si más adelante quieres recibir correo directamente aquí:
 
-## 7. Opciones adicionales
+1. En `docker-compose.dokploy.yml`, descomenta el bloque `ports: - "25:25"`.
+2. Define `SMTP_INBOUND_PORT=25` y `MAIL_HOSTNAME=mail.nullhorizon.site`.
+3. Redespliega y abre el puerto **25 TCP** en firewall y proveedor cloud (muchos lo bloquean).
+4. DNS: `A mail.nullhorizon.site → TU_IP` y `MX nullhorizon.site → 10 mail.nullhorizon.site`.
+5. Añade SPF y DMARC según lo que muestre la app.
 
-- Turnstile: `NEXT_PUBLIC_TURNSTILE_SITE_KEY` se lee **en build time** y se pasa como build arg; `TURNSTILE_SECRET_KEY` se define en runtime. Reconstruye tras cambiar la clave pública. La imagen prebuilt no incluye Turnstile.
-- `MCP_ENCRYPTION_KEY`: clave de 16+ caracteres para cifrar tokens MCP guardados; mantenla estable y secreta.
-- Push: `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`; conserva la clave privada.
-- `CF_TOKEN` también puede usarse para gestión DNS/Email Routing con permisos adicionales, independientemente de si el envío usa otro proveedor.
-- `DATABASE_URL`/`DATABASE_DRIVER` permiten PostgreSQL, MySQL/MariaDB o libSQL/Turso en lugar de SQLite. Revisa `docs/databases.md`; sigue necesitando `/data` para archivos y backups.
-- `BACKUP_RECOVERY_SECRET` y `INBOUND_WEBHOOK_SECRET` deben ser secretos aleatorios largos cuando se usan.
+Alternativa sin abrir el 25: relay de Cloudflare Email Routing (`deploy/cloudflare-email-relay`), compartiendo `INBOUND_WEBHOOK_SECRET` y apuntando el Worker a `https://nullhorizon.site/api/inbound`.
 
-## 8. Notas operativas
+## 10. Problemas comunes
 
-- Migraciones al iniciar: backup antes de actualizar y revisa logs si el contenedor no sale de restart.
-- **Los jobs viven en memoria y se pierden al reiniciar.** Correo no enviado programado, undo-send, jobs entrantes no procesados y raw files no procesados pueden perderse; el cleanup no procesado elimina raw files después de 24 horas. No reinicies durante envíos críticos.
-- Backups internos diarios a las 02:00 UTC en `/data/blobs/backups`, pero haz una copia externa completa del volumen.
-- Build verificado previamente en este mismo commit: `docker build ...` terminó correctamente. Esta variante no ha sido probada en una instancia real de Dokploy ni con tu dominio, DNS, SMTP ni credenciales.
+| Síntoma | Causa | Solución |
+| --- | --- | --- |
+| Certificado no emitido | El DNS A aún no resuelve o se añadió el dominio antes | Verifica el A, espera la propagación y redespliega el dominio |
+| 502 Bad Gateway | Puerto del dominio incorrecto o sin redesplegar | Dominio en `3000`, servicio `mailflare`, redespliega |
+| 404 al entrar | Etiquetas de Traefik no aplicadas | Redespliega y revisa **Preview Compose** |
+| El contenedor reinicia en bucle | Migración fallida o `APP_URL` ausente | Revisa logs; configura `APP_URL`; restaura backup si hace falta |
+| Todos comparten el límite de login | IP del proxy | `TRUST_PROXY=1` |
+| No se envía correo | Sin proveedor de salida | Configura `SMTP_URL`, Resend, SES o Cloudflare |
+| Error 431 en webhooks | Cabeceras grandes | `MAX_HTTP_HEADER_SIZE=65536` (por defecto) |
+| Los formularios fallan desde `www` | Origen distinto de `APP_URL` | Usa `https://nullhorizon.site` (sin `www`) |
+| Push no funciona | Sin VAPID o sin HTTPS | Claves VAPID y certificado válido |
+
+## 11. Checklist
+
+- [ ] Registro `A nullhorizon.site → TU_IP` propagado.
+- [ ] Servicio **Compose** con `./docker-compose.dokploy.yml` y rama `main`.
+- [ ] Environment con `APP_URL=https://nullhorizon.site`, `TRUST_PROXY=1` y los secretos de `.env.dokploy`.
+- [ ] Dominio `nullhorizon.site` → servicio `mailflare`, puerto `3000`, HTTPS + Let's Encrypt.
+- [ ] Redesplegado después de añadir el dominio.
+- [ ] `https://nullhorizon.site/api/setup/status` responde y el certificado es válido.
+- [ ] Cuenta administradora creada en `/setup`.
+- [ ] Copia externa del volumen `mailflare-data` programada.
