@@ -1,0 +1,47 @@
+# Dokploy: choose "Docker Compose" (not "Stack") and select this file.
+# Keep repository root as build context. Set variables in Dokploy; no .env.docker is required.
+services:
+  mailflare:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_TURNSTILE_SITE_KEY: ${NEXT_PUBLIC_TURNSTILE_SITE_KEY:-}
+    image: mailflare:dokploy
+    restart: unless-stopped
+    expose:
+      - "3000"
+    environment:
+      NODE_ENV: production
+      MAILFLARE_RUNTIME: node
+      HOST: ${HOST:-0.0.0.0}
+      PORT: ${PORT:-3000}
+      DATA_DIR: /data
+      APP_URL: ${APP_URL:?Set APP_URL to the public HTTPS origin, for example https://mail.example.com}
+      TRUST_PROXY: ${TRUST_PROXY:-1}
+      SMTP_INBOUND_PORT: ${SMTP_INBOUND_PORT:-0}
+      MAIL_HOSTNAME: ${MAIL_HOSTNAME:-}
+      SMTP_URL: ${SMTP_URL:-}
+      CF_ACCOUNT_ID: ${CF_ACCOUNT_ID:-}
+      CF_TOKEN: ${CF_TOKEN:-}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      AWS_REGION: ${AWS_REGION:-}
+      TURNSTILE_SECRET_KEY: ${TURNSTILE_SECRET_KEY:-}
+      INBOUND_WEBHOOK_SECRET: ${INBOUND_WEBHOOK_SECRET:-}
+      BACKUP_RECOVERY_SECRET: ${BACKUP_RECOVERY_SECRET:-}
+      MCP_ENCRYPTION_KEY: ${MCP_ENCRYPTION_KEY:-}
+      VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
+      VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
+      VAPID_SUBJECT: ${VAPID_SUBJECT:-}
+      DATABASE_URL: ${DATABASE_URL:-}
+      DATABASE_DRIVER: ${DATABASE_DRIVER:-}
+      DATABASE_AUTH_TOKEN: ${DATABASE_AUTH_TOKEN:-}
+    # ports:
+    #   - "25:25"  # uncomment only for built-in inbound SMTP; also set SMTP_INBOUND_PORT=25
+    volumes:
+      - mailflare-data:/data
+
+volumes:
+  mailflare-data:
